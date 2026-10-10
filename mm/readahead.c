@@ -281,10 +281,12 @@ void do_page_cache_ra(struct readahead_control *ractl,
 		unsigned long i;
 
 		for (i = 0; i < nr_to_read; i++) {
-			struct page *page = xa_load(&mapping->i_pages, index + i);
+			struct page *page = find_get_page(mapping, index + i);
 
-			if (page && !xa_is_value(page))
-				set_bit(PG_oem_reserved_5, &page->flags);
+			if (page) {
+				set_bit(PG_oem_reserved_5, &compound_head(page)->flags);
+				put_page(page);
+			}
 		}
 	}
 }
