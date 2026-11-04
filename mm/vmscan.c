@@ -1044,40 +1044,6 @@ static inline bool is_exec_file_page(struct page *page,
 	return (vm_flags & VM_EXEC) && page_is_file_lru(page);
 }
 
-#ifdef CONFIG_LRU_GEN
-
-#define LRU_REFS_FLAGS	(BIT(PG_referenced) | BIT(PG_workingset))
-
-/*
- * Only used on a mapped page in the eviction (rmap walk) path, where promotion
- * needs to be done by taking the page off the LRU list and then adding it back
- * with PG_active set. In contrast, the aging (page table walk) path uses
- * page_update_gen().
- */
-static bool lru_gen_set_refs(struct page *page, const vm_flags_t vm_flags)
-{
-	/* see the comment on LRU_REFS_FLAGS */
-	if (!PageReferenced(page) && !PageWorkingset(page)) {
-		/* Activate file-backed executable pages after first usage. */
-		if (is_exec_file_page(page, vm_flags)) {
-			set_mask_bits(&page->flags, LRU_REFS_FLAGS, BIT(PG_workingset));
-			return true;
-		}
-
-		set_mask_bits(&page->flags, LRU_REFS_MASK, BIT(PG_referenced));
-		return false;
-	}
-
-	set_mask_bits(&page->flags, LRU_REFS_FLAGS, BIT(PG_workingset));
-	return true;
-}
-#else
-static bool lru_gen_set_refs(struct page *page, const vm_flags_t vm_flags)
-{
-	return false;
-}
-#endif /* CONFIG_LRU_GEN */
-
 static enum page_references page_check_references(struct page *page,
 						  struct scan_control *sc)
 {
@@ -1112,15 +1078,9 @@ static enum page_references page_check_references(struct page *page,
 	if (referenced_ptes == -1)
 		return PAGEREF_KEEP;
 
-	if (lru_gen_enabled()) {
-		if (test_and_clear_bit(PG_oem_reserved_5, &page->flags))
-			return PAGEREF_ACTIVATE;
-
-		if (!referenced_ptes)
-			return PAGEREF_RECLAIM;
-
-		return lru_gen_set_refs(page, vm_flags) ? PAGEREF_ACTIVATE : PAGEREF_KEEP;
-	}
+	if (lru_gen_enabled() &&
+	    test_and_clear_bit(PG_oem_reserved_5, &page->flags))
+		return PAGEREF_ACTIVATE;
 
 	if (referenced_ptes) {
 		/*
@@ -2732,6 +2692,8 @@ DEFINE_STATIC_KEY_ARRAY_FALSE(lru_gen_caps, NR_LRU_GEN_CAPS);
  *                          shorthand helpers
  ******************************************************************************/
 
+#define LRU_REFS_FLAGS	(BIT(PG_referenced) | BIT(PG_workingset))
+
 #define DEFINE_MAX_SEQ(lruvec)						\
 	unsigned long max_seq = READ_ONCE((lruvec)->lrugen.max_seq)
 
@@ -3236,23 +3198,12 @@ static bool positive_ctrl_err(struct ctrl_pos *sp, struct ctrl_pos *pv)
  ******************************************************************************/
 
 /* promote pages accessed through page tables */
-static int page_update_gen(struct page *page, int gen, const vm_flags_t vm_flags)
+static int page_update_gen(struct page *page, int gen)
 {
 	unsigned long new_flags, old_flags;
 
 	VM_WARN_ON_ONCE(gen >= MAX_NR_GENS);
 	VM_WARN_ON_ONCE(!rcu_read_lock_held());
-
-	/*
-	 * See the comment on LRU_REFS_FLAGS, and activate file-backed
-	 * executable pagess after first usage to avoid typical IO
-	 * thrashing from reclaiming.
-	 */
-	if (!PageReferenced(page) && !PageWorkingset(page) &&
-	    !is_exec_file_page(page, vm_flags)) {
-		set_mask_bits(&page->flags, LRU_REFS_MASK, BIT(PG_referenced));
-		return -1;
-	}
 
 	do {
 		old_flags = READ_ONCE(page->flags);
@@ -3539,7 +3490,7 @@ restart:
 		      !PageSwapCache(page)))
 			set_page_dirty(page);
 
-		old_gen = page_update_gen(page, new_gen, args->vma->vm_flags);
+		old_gen = page_update_gen(page, new_gen);
 		if (old_gen >= 0 && old_gen != new_gen)
 			update_batch_size(walk, page, old_gen, new_gen);
 	}
@@ -3619,7 +3570,7 @@ static void walk_pmd_range_locked(pud_t *pud, unsigned long next, struct vm_area
 		      !PageSwapCache(page)))
 			set_page_dirty(page);
 
-		old_gen = page_update_gen(page, new_gen, vma->vm_flags);
+		old_gen = page_update_gen(page, new_gen);
 		if (old_gen >= 0 && old_gen != new_gen)
 			update_batch_size(walk, page, old_gen, new_gen);
 next:
@@ -4296,7 +4247,7 @@ void lru_gen_look_around(struct page_vma_mapped_walk *pvmw)
 		if (page_memcg_rcu(page) != memcg)
 			continue;
 
-		old_gen = page_update_gen(page, new_gen, pvmw->vma->vm_flags);
+		old_gen = page_update_gen(page, new_gen);
 		if (old_gen < 0 || old_gen == new_gen)
 			continue;
 
