@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <err.h>
+#include <openssl/opensslv.h>
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <openssl/err.h>
@@ -29,6 +30,15 @@
  * Remove this if/when that API is no longer used
  */
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+
+/*
+ * OpenSSL 4.0 removed the ENGINE API (engine.h only declares stubs) and
+ * BoringSSL never had it, so PKCS#11 via ENGINE is unavailable there.
+ */
+#if !defined(OPENSSL_IS_BORINGSSL) && !defined(OPENSSL_NO_ENGINE) && \
+	(!defined(OPENSSL_VERSION_MAJOR) || OPENSSL_VERSION_MAJOR < 4)
+#define USE_PKCS11_ENGINE
+#endif
 
 #define PKEY_ID_PKCS7 2
 
@@ -56,7 +66,7 @@ static void display_openssl_errors(int l)
 	}
 }
 
-#ifndef OPENSSL_IS_BORINGSSL
+#ifdef USE_PKCS11_ENGINE
 static void drain_openssl_errors(void)
 {
 	const char *file;
@@ -121,8 +131,8 @@ int main(int argc, char **argv)
 		fclose(f);
 		exit(0);
 	} else if (!strncmp(cert_src, "pkcs11:", 7)) {
-#ifdef OPENSSL_IS_BORINGSSL
-		ERR(1, "BoringSSL does not support extracting from PKCS#11");
+#ifndef USE_PKCS11_ENGINE
+		ERR(1, "This crypto library does not support extracting from PKCS#11");
 		exit(1);
 #else
 		ENGINE *e;

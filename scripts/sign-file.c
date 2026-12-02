@@ -37,6 +37,15 @@
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
 /*
+ * OpenSSL 4.0 removed the ENGINE API (engine.h only declares stubs) and
+ * BoringSSL never had it, so PKCS#11 via ENGINE is unavailable there.
+ */
+#if !defined(OPENSSL_IS_BORINGSSL) && !defined(OPENSSL_NO_ENGINE) && \
+	(!defined(OPENSSL_VERSION_MAJOR) || OPENSSL_VERSION_MAJOR < 4)
+#define USE_PKCS11_ENGINE
+#endif
+
+/*
  * Use CMS if we have openssl-1.0.0 or newer available - otherwise we have to
  * assume that it's not available and its header file is missing and that we
  * should use PKCS#7 instead.  Switching to the older PKCS#7 format restricts
@@ -99,7 +108,7 @@ static void display_openssl_errors(int l)
 	}
 }
 
-#ifndef OPENSSL_NO_ENGINE
+#ifdef USE_PKCS11_ENGINE
 static void drain_openssl_errors(void)
 {
 	const char *file;
@@ -146,7 +155,7 @@ static EVP_PKEY *read_private_key(const char *private_key_name)
 	EVP_PKEY *private_key;
 	BIO *b;
 
-#ifndef OPENSSL_NO_ENGINE
+#ifdef USE_PKCS11_ENGINE
 	if (!strncmp(private_key_name, "pkcs11:", 7)) {
 		ENGINE *e;
 
